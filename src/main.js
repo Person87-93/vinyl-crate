@@ -101,9 +101,17 @@ function build() {
 }
 
 function paintLabel(el, r) {
+  const k = r ? keyOf(r) : '';
+  if (el.dataset.k === k) return; // unchanged: don't make the browser repaint the cover
+  el.dataset.k = k;
   if (!r) { el.style.backgroundImage = ''; el.style.backgroundColor = '#2A241D'; return; }
-  if (r.art) { el.style.backgroundImage = `url("${r.small && r.small !== r.art ? r.art : r.art}")`; el.style.backgroundColor = ''; }
+  if (r.art) { el.style.backgroundImage = `url("${r.art}")`; el.style.backgroundColor = ''; }
   else { el.style.backgroundImage = ''; el.style.backgroundColor = r.bg; }
+}
+
+function renderProgress() {
+  $('bar').style.width = S.duration ? Math.min(100, (S.elapsed / S.duration) * 100) + '%' : '0%';
+  $('time').textContent = fmt(S.elapsed) + ' / ' + fmt(S.duration);
 }
 
 // ---------- Draw state ----------
@@ -112,7 +120,8 @@ function render() {
   const vis = visList();
   const posOf = new Map(vis.map((idx, p) => [idx, p]));
   const ap = posOf.get(active);
-  els.forEach(({ btn, vinyl, flap }, i) => {
+  els.forEach((el, i) => {
+    const { btn, vinyl, flap } = el;
     const shown = posOf.has(i) && ap !== undefined;
     const d = shown ? posOf.get(i) - ap : 0;
     let tf, op = 1, z, br = 1;
@@ -120,6 +129,12 @@ function render() {
     else if (d === 0) { tf = pulling === i ? 'translateY(-70px) translateZ(30px) rotateX(0deg)' : 'translateY(-26px) translateZ(0px) rotateX(-4deg)'; z = 200; }
     else { tf = `translateY(${-d * 12}px) translateZ(${-d * 34}px) rotateX(-6deg)`; z = 199 - d; br = Math.max(0.35, 1 - d * 0.1); op = d > 8 ? 0 : 1; }
     if (!shown) { op = 0; z = 0; }
+    const out = slide && pulling === i;
+    const open = pulling === i && (slide || flyIdx === i || stage === 'return' || stage === 'sleeve');
+    // Only touch records whose look changed; rewriting every record each update makes the page stutter.
+    const key = [tf, z, op, br, d === 0, out, flyIdx === i, open].join('|');
+    if (el.key === key) return;
+    el.key = key;
     btn.style.transform = tf;
     btn.style.zIndex = z;
     btn.style.opacity = op;
@@ -127,11 +142,10 @@ function render() {
     btn.style.filter = `brightness(${br})` + (d === 0 ? ' drop-shadow(0 18px 24px rgba(0,0,0,.55))' : '');
     btn.tabIndex = d === 0 ? 0 : -1;
     btn.setAttribute('aria-label', records[i].t + ' by ' + records[i].a + (d === 0 ? ', press to play' : ''));
-    const out = slide && pulling === i;
     vinyl.style.transitionDelay = out ? '.25s' : '0s';
     vinyl.style.transform = `translateX(${out ? 175 : 0}px)`;
     vinyl.style.opacity = flyIdx === i ? 0 : 1;
-    flap.classList.toggle('open', pulling === i && (slide || flyIdx === i || stage === 'return' || stage === 'sleeve'));
+    flap.classList.toggle('open', open);
   });
 
   const a = ap !== undefined ? records[active] : null;
@@ -288,7 +302,7 @@ setInterval(async () => {
   if (!S.on || !S.music) return;
   if (mode === 'demo') {
     if (S.elapsed + 1 >= S.duration) endOfSide();
-    else set({ elapsed: S.elapsed + 1 });
+    else { S.elapsed += 1; renderProgress(); }
     return;
   }
   const st = await player?.getCurrentState().catch(() => null);
@@ -296,7 +310,7 @@ setInterval(async () => {
   const pos = st.position / 1000;
   if (st.paused && st.position === 0 && lastPos > 1) { endOfSide(); return; }
   lastPos = pos;
-  set({ elapsed: pos, duration: st.duration / 1000 });
+  S.elapsed = pos; S.duration = st.duration / 1000; renderProgress();
 }, 500);
 
 // ---------- Input ----------
