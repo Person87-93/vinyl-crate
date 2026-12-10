@@ -1,5 +1,5 @@
 import * as sp from './spotify.js';
-import { initAudio, crackle, stopCrackle, thump, startScratch, scratchSpeed, stopScratch } from './audio.js';
+import { initAudio, crackle, stopCrackle, thump, startScratch, scratchMove, stopScratch } from './audio.js';
 import { themeFor, applyTheme } from './theme.js';
 
 const $ = (id) => document.getElementById(id);
@@ -393,7 +393,7 @@ function wireInput() {
     if (da < -Math.PI) da += 2 * Math.PI;
     scrub.a = a;
     const now = performance.now();
-    scratchSpeed(da / (2 * Math.PI) / Math.max(0.008, (now - scrub.t) / 1000));
+    scratchMove(da / (2 * Math.PI));
     scrub.t = now;
     scrub.turned += da;
     scrubRot = scrub.rot + (scrub.turned * 180) / Math.PI;
