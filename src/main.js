@@ -29,7 +29,7 @@ const S = {
   elapsed: 0, duration: 0,
 };
 let timers = [];
-let locked = false, lastMove = 0, lastWheel = 0, drag = null;
+let locked = false, lastMove = 0, lastWheel = 0, wheelAcc = 0, drag = null;
 let mode = 'demo', player = null, deviceId = null, playlist = null, snapshot = null;
 let themeKey = null, lastPos = 0;
 
@@ -264,10 +264,15 @@ function wireInput() {
   const stage = $('stage');
   stage.addEventListener('wheel', (e) => {
     e.preventDefault();
+    // Add up scroll distance and flip one record per full wheel notch, at most one every 280ms.
     const t = Date.now();
-    if (t - lastWheel < 160) return;
-    lastWheel = t; lastMove = t;
-    go(S.active + ((e.deltaY || e.deltaX) > 0 ? 1 : -1));
+    lastMove = t;
+    wheelAcc += e.deltaMode === 1 ? (e.deltaY || e.deltaX) * 40 : (e.deltaY || e.deltaX);
+    if (Math.abs(wheelAcc) < 100 || t - lastWheel < 280) return;
+    lastWheel = t;
+    const dir = wheelAcc > 0 ? 1 : -1;
+    wheelAcc = 0;
+    go(S.active + dir);
   }, { passive: false });
   stage.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, a: S.active, moved: false, id: e.pointerId }; });
   stage.addEventListener('pointermove', (e) => {
@@ -275,7 +280,7 @@ function wireInput() {
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     const d = Math.abs(dx) > Math.abs(dy) ? -dx : dy;
     if (Math.abs(d) > 8 && !drag.moved) { drag.moved = true; try { stage.setPointerCapture(drag.id); } catch (err) { /* ignore */ } }
-    if (drag.moved) { lastMove = Date.now(); go(drag.a + Math.round(d / 45)); }
+    if (drag.moved) { lastMove = Date.now(); go(drag.a + Math.round(d / 75)); }
   });
   const end = () => { drag = null; };
   stage.addEventListener('pointerup', end);
