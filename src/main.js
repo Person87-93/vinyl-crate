@@ -184,12 +184,13 @@ function go(i, force) {
   set({ active: i });
 }
 
-// ---------- Search: only titles with a word starting with what you typed ----------
+// ---------- Search: titles or artists with a word starting with what you typed ----------
 let query = '';
 function matches(r) {
   if (!query) return true;
   const q = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp('(^|[^\\p{L}\\p{N}])' + q, 'iu').test(r.t);
+  const re = new RegExp('(^|[^\\p{L}\\p{N}])' + q, 'iu');
+  return re.test(r.t) || re.test(r.a || '');
 }
 // Records in the crate right now; one being put back stays in view until it's away.
 function visList() {
