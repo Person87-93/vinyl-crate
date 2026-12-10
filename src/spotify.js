@@ -209,3 +209,7 @@ export function playUri(deviceId, uri) {
     body: JSON.stringify({ uris: [uri] }),
   });
 }
+
+export function setRepeat(deviceId, state) {
+  return api('/me/player/repeat?state=' + state + '&device_id=' + encodeURIComponent(deviceId), { method: 'PUT' });
+}

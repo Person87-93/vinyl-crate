@@ -32,6 +32,10 @@ let timers = [];
 let locked = false, lastMove = 0, lastWheel = 0, wheelAcc = 0, drag = null;
 let mode = 'demo', player = null, deviceId = null, playlist = null, snapshot = null;
 let themeKey = null, lastPos = 0;
+let loop = false, shuffle = localStorage.getItem('crate.shuffle') !== 'off';
+let scrub = null, scrubRot = 0;
+const SECONDS_PER_TURN = 10; // one full turn of the record while dragging = 10 seconds
+const played = new Set(); // songs shuffle has already played, so it doesn't repeat until all have
 
 const set = (patch) => { Object.assign(S, patch); render(); };
 const keyOf = (r) => r.id || r.t;
@@ -157,7 +161,10 @@ function render() {
 
   const p = records[playing];
   $('deck').classList.toggle('lifted', S.liftOld);
-  $('disc').classList.toggle('on', S.on);
+  $('disc').classList.toggle('on', S.on && !scrub);
+  $('deck').classList.toggle('can-scrub', S.music);
+  $('loop').setAttribute('aria-pressed', String(loop));
+  $('shuffle').setAttribute('aria-pressed', String(shuffle));
   paintLabel($('deck-label'), p);
   $('arm').style.transform = `rotate(${!S.armOver ? 4 : stage === 'cue' ? 21 : 24}deg)`;
   $('np-title').textContent = p ? p.t : 'Nothing on the platter';
@@ -262,6 +269,7 @@ function playIn(i) {
   stopCrackle();
   hideFlyer();
   if (mode === 'spotify' && S.music) player?.pause().catch(() => {});
+  played.add(keyOf(records[i]));
   set({ stage: 'pull', pulling: i, slide: false, liftOld: true, armOver: false, music: false, on: false, flyIdx: -1 });
   T(600, () => set({ stage: 'slide', slide: true }));
   T(1350, () => { fly(els[i]?.vinyl, $('deck'), records[i], 220); set({ stage: 'fly', playing: i, flyIdx: i, elapsed: 0, duration: mode === 'demo' ? demoDur(i) : 0 }); });
@@ -277,14 +285,27 @@ function playIn(i) {
     set({ stage: 'music', music: true });
     lastPos = 0;
     if (mode === 'spotify') {
-      sp.playUri(deviceId, records[i].uri).catch((e) => notice(e.status === 403 ? 'Spotify would not play this. Playback in the page needs Spotify Premium.' : 'Spotify could not start the song. Try again.'));
+      sp.playUri(deviceId, records[i].uri)
+        .then(() => sp.setRepeat(deviceId, loop ? 'track' : 'off').catch(() => {}))
+        .catch((e) => notice(e.status === 403 ? 'Spotify would not play this. Playback in the page needs Spotify Premium.' : 'Spotify could not start the song. Try again.'));
     }
   });
 }
 
+// A song finished: with Shuffle on, put a random record from the crate (search included) on next.
 function endOfSide() {
+  const next = shuffle ? pickNext() : -1;
+  if (next >= 0) { play(next); return; }
   stopCrackle();
   set({ on: false, armOver: false, elapsed: 0 });
+}
+
+function pickNext() {
+  const pool = visList().filter((i) => i !== S.playing);
+  if (!pool.length) return -1;
+  let fresh = pool.filter((i) => !played.has(keyOf(records[i])));
+  if (!fresh.length) { played.clear(); fresh = pool; }
+  return fresh[Math.floor(Math.random() * fresh.length)];
 }
 
 function toggle() {
@@ -299,16 +320,25 @@ function toggle() {
 
 // Progress: counts in demo mode, reads the Spotify player otherwise.
 setInterval(async () => {
-  if (!S.on || !S.music) return;
+  if (!S.on || !S.music || scrub) return;
   if (mode === 'demo') {
-    if (S.elapsed + 1 >= S.duration) endOfSide();
-    else { S.elapsed += 1; renderProgress(); }
+    if (S.elapsed + 1 < S.duration) { S.elapsed += 1; renderProgress(); }
+    else if (loop) { S.elapsed = 0; renderProgress(); }
+    else endOfSide();
     return;
   }
   const st = await player?.getCurrentState().catch(() => null);
-  if (!st) return;
+  if (!st || scrub || !S.music) return;
   const pos = st.position / 1000;
   if (st.paused && st.position === 0 && lastPos > 1) { endOfSide(); return; }
+  // Spotify sometimes moves on to a song of its own when ours ends; treat that as the end too.
+  const cur = st.track_window?.current_track;
+  const mine = records[S.playing]?.uri;
+  if (cur && mine && cur.uri !== mine && cur.linked_from?.uri !== mine && lastPos > 1) {
+    player.pause().catch(() => {});
+    endOfSide();
+    return;
+  }
   lastPos = pos;
   S.elapsed = pos; S.duration = st.duration / 1000; renderProgress();
 }, 500);
@@ -339,6 +369,59 @@ function wireInput() {
   const end = () => { drag = null; };
   stage.addEventListener('pointerup', end);
   stage.addEventListener('pointercancel', end);
+
+  // Drag the record on the turntable: clockwise skips ahead, counter-clockwise rewinds.
+  const deck = $('deck');
+  const angleAt = (e) => {
+    const r = deck.getBoundingClientRect();
+    return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2));
+  };
+  deck.addEventListener('pointerdown', (e) => {
+    if (!S.music || locked || !S.duration) return;
+    e.preventDefault();
+    scrub = { a: angleAt(e), turned: 0, start: S.elapsed, wasOn: S.on, rot: scrubRot };
+    try { deck.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    if (S.on && mode === 'spotify') player?.pause().catch(() => {});
+    render();
+  });
+  deck.addEventListener('pointermove', (e) => {
+    if (!scrub) return;
+    const a = angleAt(e);
+    let da = a - scrub.a;
+    if (da > Math.PI) da -= 2 * Math.PI;
+    if (da < -Math.PI) da += 2 * Math.PI;
+    scrub.a = a;
+    scrub.turned += da;
+    scrubRot = scrub.rot + (scrub.turned * 180) / Math.PI;
+    $('scrub').style.transform = `rotate(${scrubRot}deg)`;
+    S.elapsed = Math.max(0, Math.min(S.duration - 1, scrub.start + (scrub.turned / (2 * Math.PI)) * SECONDS_PER_TURN));
+    renderProgress();
+  });
+  const endScrub = () => {
+    if (!scrub) return;
+    const s = scrub;
+    scrub = null;
+    lastPos = S.elapsed;
+    if (mode === 'spotify') {
+      player?.seek(Math.round(S.elapsed * 1000))
+        .then(() => (s.wasOn ? player.resume() : null))
+        .catch(() => {});
+    }
+    render();
+  };
+  deck.addEventListener('pointerup', endScrub);
+  deck.addEventListener('pointercancel', endScrub);
+
+  $('loop').addEventListener('click', () => {
+    loop = !loop;
+    if (mode === 'spotify' && deviceId && S.music) sp.setRepeat(deviceId, loop ? 'track' : 'off').catch(() => {});
+    render();
+  });
+  $('shuffle').addEventListener('click', () => {
+    shuffle = !shuffle;
+    localStorage.setItem('crate.shuffle', shuffle ? 'on' : 'off');
+    render();
+  });
 
   $('prev').addEventListener('click', () => step(-1));
   $('next').addEventListener('click', () => step(1));

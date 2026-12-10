@@ -101,3 +101,12 @@ button.chip { cursor: pointer; color: var(--text); min-height: 44px; padding: 0 
 .search::placeholder { color: var(--muted); }
 .search:focus { border-color: var(--accent); }
 .primary:disabled { opacity: .4; cursor: default; }
+
+/* Loop / shuffle and record scrubbing */
+.card-row { flex-wrap: wrap; }
+.card-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.ghost.mode { display: inline-flex; align-items: center; gap: 6px; padding: 0 14px; color: var(--muted); }
+.ghost.mode[aria-pressed="true"] { background: var(--accent); border-color: transparent; color: #1A140E; }
+.scrub { position: absolute; inset: 0; }
+.deck.can-scrub { cursor: grab; touch-action: none; }
+.deck.can-scrub:active { cursor: grabbing; }
