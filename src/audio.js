@@ -50,7 +50,10 @@ export function stopCrackle() {
     gain.gain.setTargetAtTime(0, ac.currentTime, 0.05);
     const s = src;
     src = null;
-    setTimeout(() => { try { s.stop(); } catch (e) { /* already stopped */ } }, 400);
+    setTimeout(() => {
+      try { s.stop(); } catch (e) { /* already stopped */ }
+      if (!src) ac.suspend().catch(() => {}); // release the audio device while the song plays
+    }, 400);
   } catch (e) { /* ignore */ }
 }
 
