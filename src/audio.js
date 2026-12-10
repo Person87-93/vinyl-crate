@@ -82,7 +82,7 @@ class Scrub extends AudioWorkletProcessor {
     const n = b.length;
     for (let i = 0; i < out.length; i++) {
       // Chase the hand: aim to reach the target within ~8ms, smoothing the speed so it doesn't click.
-      const want = Math.max(-4, Math.min(4, (this.target - this.pos) / 350));
+      const want = Math.max(-2, Math.min(2, (this.target - this.pos) / 350)); // top speed 2x = one octave up
       this.vel += (want - this.vel) * 0.03;
       this.pos += this.vel;
       const p = ((this.pos % n) + n) % n;
