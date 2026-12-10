@@ -95,3 +95,9 @@ button.chip { cursor: pointer; color: var(--text); min-height: 44px; padding: 0 
 .pick { display: flex; align-items: center; gap: 10px; margin-left: auto; }
 .pick[hidden] { display: none; }
 .pick select { min-height: 44px; max-width: 260px; padding: 0 36px 0 14px; border-radius: 22px; border: 1px solid var(--line); background: var(--bg-2); color: var(--text); font: inherit; font-size: 14px; cursor: pointer; appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: right 18px center, right 13px center; background-size: 5px 5px; background-repeat: no-repeat; }
+
+/* Live search */
+.search { width: 100%; height: 50px; padding: 0 20px; border-radius: 25px; border: 1px solid var(--line); background: var(--bg-2); color: var(--text); font: inherit; font-size: 16px; text-align: center; outline: none; transition: background-color 1.2s ease, border-color .2s ease; }
+.search::placeholder { color: var(--muted); }
+.search:focus { border-color: var(--accent); }
+.primary:disabled { opacity: .4; cursor: default; }

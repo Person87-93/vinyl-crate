@@ -96,6 +96,7 @@ function build() {
     return { btn, vinyl, flap };
   });
   rack.append(...els.map((e) => e.btn));
+  anchor();
   render();
 }
 
@@ -108,12 +109,17 @@ function paintLabel(el, r) {
 // ---------- Draw state ----------
 function render() {
   const { active, playing, pulling, slide, flyIdx, stage } = S;
+  const vis = visList();
+  const posOf = new Map(vis.map((idx, p) => [idx, p]));
+  const ap = posOf.get(active);
   els.forEach(({ btn, vinyl, flap }, i) => {
-    const d = i - active;
+    const shown = posOf.has(i) && ap !== undefined;
+    const d = shown ? posOf.get(i) - ap : 0;
     let tf, op = 1, z, br = 1;
     if (d < 0) { tf = `translateY(${170 - d * 4}px) translateZ(${40 - d * 6}px) rotateX(-72deg)`; z = 200 + d; op = d < -4 ? 0 : 0.9; br = 0.55; }
     else if (d === 0) { tf = pulling === i ? 'translateY(-70px) translateZ(30px) rotateX(0deg)' : 'translateY(-26px) translateZ(0px) rotateX(-4deg)'; z = 200; }
     else { tf = `translateY(${-d * 12}px) translateZ(${-d * 34}px) rotateX(-6deg)`; z = 199 - d; br = Math.max(0.35, 1 - d * 0.1); op = d > 8 ? 0 : 1; }
+    if (!shown) { op = 0; z = 0; }
     btn.style.transform = tf;
     btn.style.zIndex = z;
     btn.style.opacity = op;
@@ -128,9 +134,11 @@ function render() {
     flap.classList.toggle('open', pulling === i && (slide || flyIdx === i || stage === 'return' || stage === 'sleeve'));
   });
 
-  const a = records[active];
-  $('pos').textContent = records.length ? `Record ${active + 1} of ${records.length}` : '';
-  $('title').textContent = a ? a.t : 'Empty crate';
+  const a = ap !== undefined ? records[active] : null;
+  $('pos').textContent = !vis.length || ap === undefined ? ''
+    : query ? `${ap + 1} of ${vis.length} matching “${query}”` : `Record ${ap + 1} of ${vis.length}`;
+  $('title').textContent = a ? a.t : query ? `No songs match “${query}”` : 'Empty crate';
+  $('put').disabled = !a;
   $('artist').textContent = a ? [a.a, a.y].filter(Boolean).join(' · ') : '';
 
   const p = records[playing];
@@ -172,8 +180,36 @@ const hideFlyer = () => { $('flyer').hidden = true; };
 // ---------- Moving through the crate ----------
 function go(i, force) {
   if (locked && !force) return;
-  set({ active: Math.max(0, Math.min(records.length - 1, i)) });
+  if (i < 0 || i >= records.length) return;
+  set({ active: i });
 }
+
+// ---------- Search: only titles with a word starting with what you typed ----------
+let query = '';
+function matches(r) {
+  if (!query) return true;
+  const q = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp('(^|[^\\p{L}\\p{N}])' + q, 'iu').test(r.t);
+}
+// Records in the crate right now; one being put back stays in view until it's away.
+function visList() {
+  const out = [];
+  records.forEach((r, i) => { if (matches(r) || i === S.pulling) out.push(i); });
+  return out;
+}
+// Keep the front record inside the search results.
+function anchor() {
+  const vis = visList();
+  if (vis.length && !vis.includes(S.active) && ['idle', 'music'].includes(S.stage)) S.active = vis[0];
+}
+// Move n records through the crate, counting only the ones in view.
+function stepFrom(p, n) {
+  if (locked) return;
+  const vis = visList();
+  if (!vis.length) return;
+  go(vis[Math.max(0, Math.min(vis.length - 1, p + n))]);
+}
+const step = (n) => stepFrom(Math.max(0, visList().indexOf(S.active)), n);
 function pick(i) {
   if (Date.now() - lastMove < 300) return;
   if (i === S.active) play(i); else go(i);
@@ -184,7 +220,7 @@ const T = (ms, f) => timers.push(setTimeout(f, ms));
 function clearTimers() { timers.forEach(clearTimeout); timers = []; }
 
 function play(i) {
-  if (!records[i]) return;
+  if (!records[i] || !visList().includes(i)) return;
   clearTimers();
   locked = false;
   initAudio();
@@ -197,7 +233,7 @@ function play(i) {
   stopCrackle();
   if (mode === 'spotify') player?.pause().catch(() => {});
   set({ stage: 'lift', armOver: false, on: false, music: false });
-  T(800, () => { go(old, true); set({ stage: 'return', pulling: old, slide: true, flyIdx: old }); });
+  T(800, () => { set({ stage: 'return', pulling: old, slide: true, flyIdx: old, active: old }); });
   T(1550, () => { fly($('deck'), els[old]?.vinyl, records[old], -220); set({ liftOld: true }); });
   T(2600, () => { hideFlyer(); set({ flyIdx: -1, playing: -1, elapsed: 0, duration: 0, stage: 'sleeve' }); });
   T(2700, () => set({ slide: false }));
@@ -272,22 +308,23 @@ function wireInput() {
     lastWheel = t;
     const dir = wheelAcc > 0 ? 1 : -1;
     wheelAcc = 0;
-    go(S.active + dir);
+    step(dir);
   }, { passive: false });
-  stage.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, a: S.active, moved: false, id: e.pointerId }; });
+  stage.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, p: Math.max(0, visList().indexOf(S.active)), moved: false, id: e.pointerId }; });
   stage.addEventListener('pointermove', (e) => {
     if (!drag) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     const d = Math.abs(dx) > Math.abs(dy) ? -dx : dy;
     if (Math.abs(d) > 8 && !drag.moved) { drag.moved = true; try { stage.setPointerCapture(drag.id); } catch (err) { /* ignore */ } }
-    if (drag.moved) { lastMove = Date.now(); go(drag.a + Math.round(d / 75)); }
+    if (drag.moved) { lastMove = Date.now(); stepFrom(drag.p, Math.round(d / 75)); }
   });
   const end = () => { drag = null; };
   stage.addEventListener('pointerup', end);
   stage.addEventListener('pointercancel', end);
 
-  $('prev').addEventListener('click', () => go(S.active - 1));
-  $('next').addEventListener('click', () => go(S.active + 1));
+  $('prev').addEventListener('click', () => step(-1));
+  $('next').addEventListener('click', () => step(1));
+  $('search').addEventListener('input', (e) => { query = e.target.value.trim(); anchor(); render(); });
   $('put').addEventListener('click', () => play(S.active));
   $('toggle').addEventListener('click', toggle);
   $('connect').addEventListener('click', () => sp.login());
