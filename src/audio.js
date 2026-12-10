@@ -30,7 +30,7 @@ export function initAudio() {
   } catch (e) { /* no audio available */ }
 }
 
-export function crackle(level) {
+export function crackle(level, fade = 0.12) {
   try {
     if (!ac) return;
     if (!src) {
@@ -40,7 +40,7 @@ export function crackle(level) {
       src.connect(gain);
       src.start();
     }
-    gain.gain.setTargetAtTime(level, ac.currentTime, 0.12);
+    gain.gain.setTargetAtTime(level, ac.currentTime, fade);
   } catch (e) { /* ignore */ }
 }
 

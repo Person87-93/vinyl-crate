@@ -256,7 +256,7 @@ function playIn(i) {
   T(2900, () => set({ stage: 'cue', armOver: true }));
   T(3900, () => { thump(); crackle(0.45); set({ stage: 'needle' }); });
   T(5700, () => {
-    crackle(mode === 'spotify' ? 0.03 : 0.07);
+    crackle(mode === 'spotify' ? 0.01 : 0.025, 0.7); // ease down over ~2s to a faint hiss
     set({ stage: 'music', music: true });
     lastPos = 0;
     if (mode === 'spotify') {
@@ -276,7 +276,7 @@ function toggle() {
   initAudio();
   const on = !S.on;
   set({ on, armOver: on });
-  if (on) { crackle(mode === 'spotify' ? 0.03 : 0.07); if (mode === 'spotify') player?.resume().catch(() => {}); }
+  if (on) { crackle(mode === 'spotify' ? 0.01 : 0.025); if (mode === 'spotify') player?.resume().catch(() => {}); }
   else { stopCrackle(); if (mode === 'spotify') player?.pause().catch(() => {}); }
 }
 
