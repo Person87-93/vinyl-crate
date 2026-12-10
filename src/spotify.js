@@ -5,7 +5,7 @@ const CLIENT_ID = import.meta.env.VITE_SPOTIFY_CLIENT_ID;
 const REDIRECT = window.location.origin + import.meta.env.BASE_URL;
 const SCOPES = [
   'streaming', 'user-read-email', 'user-read-private',
-  'playlist-read-private', 'playlist-read-collaborative',
+  'playlist-read-private', 'playlist-read-collaborative', 'user-library-read',
   'user-modify-playback-state', 'user-read-playback-state',
 ].join(' ');
 const API = 'https://api.spotify.com/v1';
@@ -134,6 +134,10 @@ export async function playlistTracks(id) {
     url = '/playlists/' + id + '/tracks?limit=50';
     first = await api(url);
   }
+  return collect(first);
+}
+
+async function collect(first) {
   const out = [];
   let page = first;
   for (;;) {
@@ -154,6 +158,29 @@ export async function playlistTracks(id) {
     page = await api(page.next);
   }
   return out;
+}
+
+// Playlists whose songs Spotify lets this app read: ones you own or collaborate on.
+export async function myPlaylists(userId) {
+  const out = [];
+  let url = '/me/playlists?limit=50';
+  while (url) {
+    const page = await api(url);
+    for (const p of page.items) {
+      if (p && (p.owner?.id === userId || p.collaborative)) out.push({ id: p.id, name: p.name });
+    }
+    url = page.next;
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function likedTracks() {
+  return collect(await api('/me/tracks?limit=50'));
+}
+
+export async function likedSnapshot() {
+  const d = await api('/me/tracks?limit=1');
+  return d.total + ':' + (d.items[0]?.added_at || '');
 }
 
 export function loadPlayer({ onReady, onState, onError }) {

@@ -89,3 +89,9 @@ button.chip { cursor: pointer; color: var(--text); min-height: 44px; padding: 0 
   .stage { height: 380px; }
   .rec { transform-origin: 50% 100%; }
 }
+
+/* Playlist picker */
+.top { align-items: center; }
+.pick { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.pick[hidden] { display: none; }
+.pick select { min-height: 44px; max-width: 260px; padding: 0 36px 0 14px; border-radius: 22px; border: 1px solid var(--line); background: var(--bg-2); color: var(--text); font: inherit; font-size: 14px; cursor: pointer; appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: right 18px center, right 13px center; background-size: 5px 5px; background-repeat: no-repeat; }

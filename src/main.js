@@ -289,14 +289,47 @@ function wireInput() {
 }
 
 // ---------- Keeping the crate in step with the playlist ----------
+const sourceTracks = (src) => (src.kind === 'liked' ? sp.likedTracks() : sp.playlistTracks(src.id));
+const sourceSnapshot = (src) => (src.kind === 'liked' ? sp.likedSnapshot() : sp.playlistSnapshot(src.id));
+let loadSeq = 0;
+
+// Swap the whole crate for another playlist.
+async function loadSource(src) {
+  const seq = ++loadSeq;
+  clearTimers(); stopCrackle(); hideFlyer(); locked = false;
+  if (S.music) player?.pause().catch(() => {});
+  Object.assign(S, { active: 0, playing: -1, on: false, music: false, stage: 'idle', pulling: -1, slide: false, liftOld: false, armOver: false, flyIdx: -1, elapsed: 0, duration: 0 });
+  notice('');
+  $('sub').textContent = `Loading “${src.name}”…`;
+  let tracks;
+  try { tracks = await sourceTracks(src); }
+  catch (e) {
+    if (seq !== loadSeq) return;
+    if (src.kind === 'liked' && e.status === 403) { notice('To use Liked Songs, click Connect Spotify once more and approve.'); $('connect').hidden = false; }
+    else notice(`Could not load “${src.name}”. Try again.`);
+    $('sub').textContent = '';
+    return;
+  }
+  const snap = await sourceSnapshot(src).catch(() => null);
+  if (seq !== loadSeq) return;
+  playlist = src;
+  snapshot = snap;
+  localStorage.setItem('crate.source', JSON.stringify({ kind: src.kind, id: src.id }));
+  records = order(tracks);
+  build();
+  setSub();
+  if (!tracks.length) notice(`“${src.name}” has no songs yet. Add some in Spotify and they’ll show up here.`);
+}
+
 async function checkPlaylist() {
   if (mode !== 'spotify' || !playlist) return;
   if (!['idle', 'music'].includes(S.stage)) return; // never reshuffle mid-animation
+  const src = playlist;
   try {
-    const snap = await sp.playlistSnapshot(playlist.id);
+    const snap = await sourceSnapshot(src);
     if (snap === snapshot) return;
-    const fresh = await sp.playlistTracks(playlist.id);
-    if (!['idle', 'music'].includes(S.stage)) return;
+    const fresh = await sourceTracks(src);
+    if (!['idle', 'music'].includes(S.stage) || src !== playlist) return;
     snapshot = snap;
     const freshIds = new Set(fresh.map((r) => r.id));
     const known = new Set(records.map((r) => r.id));
@@ -318,23 +351,29 @@ async function checkPlaylist() {
 
 function setSub() {
   $('sub').textContent = mode === 'spotify'
-    ? `Synced from your playlist “${playlist.name}” · ${records.length} records`
-    : `Demo crate · connect Spotify to load your “${PLAYLIST}” playlist`;
+    ? `${records.length} records from “${playlist.name}”`
+    : 'Demo crate · connect Spotify to load your own playlists';
 }
 
 async function loadSpotify() {
   const user = await sp.me();
   $('who').textContent = user.display_name || 'Spotify';
   $('who').hidden = false;
-  playlist = await sp.findPlaylist(PLAYLIST);
-  if (!playlist) { notice(`No playlist called “${PLAYLIST}” in your Spotify. Make one, add some songs, then reload.`); return false; }
-  const tracks = await sp.playlistTracks(playlist.id);
-  if (!tracks.length) { notice(`Your “${PLAYLIST}” playlist is empty. Add some songs, then reload.`); return false; }
-  snapshot = playlist.snapshot_id;
+  const lists = await sp.myPlaylists(user.id);
+  const sources = [{ kind: 'liked', id: 'liked', name: 'Liked Songs' }, ...lists.map((p) => ({ kind: 'playlist', id: p.id, name: p.name }))];
+  const pickEl = $('pick');
+  pickEl.textContent = '';
+  sources.forEach((s, i) => { const o = document.createElement('option'); o.value = String(i); o.textContent = s.name; pickEl.append(o); });
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem('crate.source') || 'null'); } catch (e) { /* ignore */ }
+  const start = sources.find((s) => saved && s.kind === saved.kind && s.id === saved.id)
+    || sources.find((s) => s.name.trim().toLowerCase() === PLAYLIST.toLowerCase())
+    || sources[1] || sources[0];
+  pickEl.value = String(sources.indexOf(start));
+  pickEl.addEventListener('change', () => loadSource(sources[Number(pickEl.value)]));
+  $('pick-wrap').hidden = false;
   mode = 'spotify';
-  records = order(tracks);
-  build();
-  setSub();
+  await loadSource(start);
   sp.loadPlayer({
     onReady: (p, id) => { player = p; deviceId = id; },
     onState: () => {},
