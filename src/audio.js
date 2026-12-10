@@ -52,8 +52,67 @@ export function stopCrackle() {
     src = null;
     setTimeout(() => {
       try { s.stop(); } catch (e) { /* already stopped */ }
-      if (!src) ac.suspend().catch(() => {}); // release the audio device while the song plays
+      if (!src && !sc) ac.suspend().catch(() => {}); // release the audio device while the song plays
     }, 400);
+  } catch (e) { /* ignore */ }
+}
+
+// ---------- Scratch: noise through a resonant filter plus a buzzy tone, both following hand speed ----------
+let sc = null;
+
+export function startScratch() {
+  try {
+    initAudio();
+    if (!ac || sc) return;
+    const noise = ac.createBufferSource();
+    noise.buffer = buf;
+    noise.loop = true;
+    const bp = ac.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 4;
+    bp.frequency.value = 600;
+    const tone = ac.createOscillator();
+    tone.type = 'sawtooth';
+    tone.frequency.value = 80;
+    const toneGain = ac.createGain();
+    toneGain.gain.value = 0.25;
+    const out = ac.createGain();
+    out.gain.value = 0;
+    noise.connect(bp);
+    tone.connect(toneGain);
+    toneGain.connect(bp);
+    bp.connect(out);
+    out.connect(ac.destination);
+    noise.start();
+    tone.start();
+    sc = { noise, tone, bp, out, idle: null };
+  } catch (e) { sc = null; }
+}
+
+// speed: how fast the record is turning, in turns per second (sign ignored).
+export function scratchSpeed(speed) {
+  if (!sc) return;
+  const s = Math.min(Math.abs(speed), 4);
+  const t = ac.currentTime;
+  sc.out.gain.setTargetAtTime(Math.min(1, s / 1.5) * 0.9, t, 0.015);
+  sc.bp.frequency.setTargetAtTime(300 + s * 900, t, 0.02);
+  sc.tone.frequency.setTargetAtTime(50 + s * 160, t, 0.02);
+  // Go quiet as soon as the hand stops moving.
+  clearTimeout(sc.idle);
+  sc.idle = setTimeout(() => { if (sc) sc.out.gain.setTargetAtTime(0, ac.currentTime, 0.03); }, 70);
+}
+
+export function stopScratch() {
+  if (!sc) return;
+  const s = sc;
+  sc = null;
+  clearTimeout(s.idle);
+  try {
+    s.out.gain.setTargetAtTime(0, ac.currentTime, 0.03);
+    setTimeout(() => {
+      try { s.noise.stop(); s.tone.stop(); } catch (e) { /* already stopped */ }
+      if (!src && !sc) ac.suspend().catch(() => {});
+    }, 250);
   } catch (e) { /* ignore */ }
 }
 

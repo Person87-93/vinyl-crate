@@ -1,5 +1,5 @@
 import * as sp from './spotify.js';
-import { initAudio, crackle, stopCrackle, thump } from './audio.js';
+import { initAudio, crackle, stopCrackle, thump, startScratch, scratchSpeed, stopScratch } from './audio.js';
 import { themeFor, applyTheme } from './theme.js';
 
 const $ = (id) => document.getElementById(id);
@@ -379,7 +379,8 @@ function wireInput() {
   deck.addEventListener('pointerdown', (e) => {
     if (!S.music || locked || !S.duration) return;
     e.preventDefault();
-    scrub = { a: angleAt(e), turned: 0, start: S.elapsed, wasOn: S.on, rot: scrubRot };
+    scrub = { a: angleAt(e), turned: 0, start: S.elapsed, wasOn: S.on, rot: scrubRot, t: performance.now() };
+    startScratch();
     try { deck.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
     if (S.on && mode === 'spotify') player?.pause().catch(() => {});
     render();
@@ -391,6 +392,9 @@ function wireInput() {
     if (da > Math.PI) da -= 2 * Math.PI;
     if (da < -Math.PI) da += 2 * Math.PI;
     scrub.a = a;
+    const now = performance.now();
+    scratchSpeed(da / (2 * Math.PI) / Math.max(0.008, (now - scrub.t) / 1000));
+    scrub.t = now;
     scrub.turned += da;
     scrubRot = scrub.rot + (scrub.turned * 180) / Math.PI;
     $('scrub').style.transform = `rotate(${scrubRot}deg)`;
@@ -401,6 +405,7 @@ function wireInput() {
     if (!scrub) return;
     const s = scrub;
     scrub = null;
+    stopScratch();
     lastPos = S.elapsed;
     if (mode === 'spotify') {
       player?.seek(Math.round(S.elapsed * 1000))
