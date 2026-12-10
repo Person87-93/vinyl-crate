@@ -82,7 +82,7 @@ class Scrub extends AudioWorkletProcessor {
     const n = b.length;
     for (let i = 0; i < out.length; i++) {
       // Chase the hand: aim to reach the target within ~8ms, smoothing the speed so it doesn't click.
-      const want = Math.max(-8, Math.min(8, (this.target - this.pos) / 350));
+      const want = Math.max(-4, Math.min(4, (this.target - this.pos) / 350));
       this.vel += (want - this.vel) * 0.03;
       this.pos += this.vel;
       const p = ((this.pos % n) + n) % n;
@@ -119,7 +119,7 @@ async function renderSample(sr) {
   vibAmt.connect(voice.frequency);
   const mix = off.createGain();
   mix.gain.value = 0.9;
-  for (const [freq, q, g] of [[800, 9, 1], [1150, 10, 0.6], [2900, 12, 0.25], [3900, 14, 0.12]]) {
+  for (const [freq, q, g] of [[800, 6, 1], [1150, 7, 0.55], [2600, 8, 0.12]]) {
     const bp = off.createBiquadFilter();
     bp.type = 'bandpass';
     bp.frequency.value = freq;
@@ -140,7 +140,13 @@ async function renderSample(sr) {
   env.gain.linearRampToValueAtTime(1, T * 0.53);
   env.gain.setValueAtTime(1, T * 0.94);
   env.gain.linearRampToValueAtTime(0, T);
-  mix.connect(env);
+  // Round off the buzzy top end of the voice so it sounds sung, not harsh.
+  const soften = off.createBiquadFilter();
+  soften.type = 'lowpass';
+  soften.frequency.value = 3200;
+  soften.Q.value = 0.5;
+  mix.connect(soften);
+  soften.connect(env);
   env.connect(off.destination);
   voice.start(); vib.start();
   const rendered = await off.startRendering();
@@ -169,11 +175,25 @@ export async function startScratch() {
     if (!sc || !sc.pending || !scratchSample) { sc = null; return; }
     const node = new AudioWorkletNode(ac, 'scrub');
     node.port.postMessage({ buf: scratchSample, reset: 0 });
+    // Fast scratches raise the pitch a lot; this filter removes the harsh, gritty overtones that
+    // creates, and the limiter stops loud flicks from clipping.
+    const smooth = ac.createBiquadFilter();
+    smooth.type = 'lowpass';
+    smooth.frequency.value = 4500;
+    smooth.Q.value = 0.5;
     const out = ac.createGain();
-    out.gain.value = 0.9;
-    node.connect(out);
-    out.connect(ac.destination);
-    sc = { node, out, queued: 0 };
+    out.gain.value = 0.55;
+    const limit = ac.createDynamicsCompressor();
+    limit.threshold.value = -10;
+    limit.knee.value = 6;
+    limit.ratio.value = 12;
+    limit.attack.value = 0.002;
+    limit.release.value = 0.1;
+    node.connect(smooth);
+    smooth.connect(out);
+    out.connect(limit);
+    limit.connect(ac.destination);
+    sc = { node, out, limit };
   } catch (e) { sc = null; }
 }
 
@@ -191,7 +211,7 @@ export function stopScratch() {
   try {
     s.out.gain.setTargetAtTime(0, ac.currentTime, 0.03);
     setTimeout(() => {
-      try { s.node.disconnect(); s.out.disconnect(); } catch (e) { /* already gone */ }
+      try { s.node.disconnect(); s.out.disconnect(); s.limit.disconnect(); } catch (e) { /* already gone */ }
       if (!src && !sc) ac.suspend().catch(() => {});
     }, 200);
   } catch (e) { /* ignore */ }
