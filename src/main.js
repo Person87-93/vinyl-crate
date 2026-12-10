@@ -1,0 +1,367 @@
+import * as sp from './spotify.js';
+import { initAudio, crackle, stopCrackle, thump } from './audio.js';
+import { themeFor, applyTheme } from './theme.js';
+
+const $ = (id) => document.getElementById(id);
+const PLAYLIST = import.meta.env.VITE_CRATE_PLAYLIST || 'Crate';
+
+// Shown until Spotify is connected.
+const DEMO = [
+  { t: 'Low Tide Static', a: 'Marrow Coast', y: '2019', bg: '#E8D5B5', fg: '#1F3A5F' },
+  { t: 'Neon Psalms', a: 'Kid Halogen', y: '2021', bg: '#1B1B2F', fg: '#E94F64' },
+  { t: 'Paper Planets', a: 'Juno & the Wire', y: '2016', bg: '#F2C14E', fg: '#2B2D42' },
+  { t: 'Velvet Engine', a: 'Okafor Lane', y: '2023', bg: '#3D5A40', fg: '#F1E3C8' },
+  { t: 'Midnight Laundromat', a: 'The Soft Alarms', y: '2018', bg: '#9DB4E8', fg: '#14213D' },
+  { t: 'Copper Sundays', a: 'Ria Monteiro', y: '2020', bg: '#C8553D', fg: '#F6E8D7' },
+  { t: 'Glass Houses EP', a: 'Fennimore', y: '2022', bg: '#EDEDE9', fg: '#3C3C3C' },
+  { t: 'Overpass Blues', a: 'DJ Tarmac', y: '2017', bg: '#264653', fg: '#E9C46A' },
+  { t: 'Sugar Hours', a: 'Lumi Park', y: '2024', bg: '#F4ACB7', fg: '#6D2E46' },
+  { t: 'Wire Garden', a: 'Hollow Fern', y: '2015', bg: '#2F2F2F', fg: '#7FB7A4' },
+  { t: 'Blue Hour Radio', a: 'Sable & Co.', y: '2019', bg: '#1D3557', fg: '#A8DADC' },
+  { t: 'Analog Hearts', a: 'Tess Vireo', y: '2021', bg: '#E07A5F', fg: '#3D405B' },
+];
+
+let records = [];
+let els = [];
+const S = {
+  active: 0, playing: -1, on: false, music: false, stage: 'idle',
+  pulling: -1, slide: false, liftOld: false, armOver: false, flyIdx: -1,
+  elapsed: 0, duration: 0,
+};
+let timers = [];
+let locked = false, lastMove = 0, lastWheel = 0, drag = null;
+let mode = 'demo', player = null, deviceId = null, playlist = null, snapshot = null;
+let themeKey = null, lastPos = 0;
+
+const set = (patch) => { Object.assign(S, patch); render(); };
+const keyOf = (r) => r.id || r.t;
+const fmt = (s) => { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const demoDur = (i) => 150 + ((i * 37) % 90);
+
+function notice(text) { const n = $('notice'); n.textContent = text || ''; n.hidden = !text; }
+
+// ---------- Order: shuffle, then push records that led the crate earlier today to the back ----------
+function order(list) {
+  const a = list.slice();
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  try {
+    const today = new Date().toDateString();
+    const saved = JSON.parse(localStorage.getItem('crate.recent') || '{}');
+    const recent = saved.day === today ? saved.ids : [];
+    const fresh = a.filter((r) => !recent.includes(keyOf(r)));
+    const out = fresh.length ? fresh.concat(a.filter((r) => recent.includes(keyOf(r)))) : a;
+    if (out.length) localStorage.setItem('crate.recent', JSON.stringify({ day: today, ids: recent.concat([keyOf(out[0])]).slice(-5) }));
+    return out;
+  } catch (e) { return a; }
+}
+
+// ---------- Crate markup ----------
+function build() {
+  const rack = $('rack');
+  rack.textContent = '';
+  els = records.map((r, i) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'rec';
+
+    const vinyl = document.createElement('div');
+    vinyl.className = 'vinyl grooves';
+    const vlabel = document.createElement('div');
+    vlabel.className = 'label';
+    paintLabel(vlabel, r);
+    vinyl.append(vlabel);
+
+    const sleeve = document.createElement('div');
+    sleeve.className = 'sleeve';
+    if (r.art) {
+      const img = document.createElement('img');
+      img.src = r.art; img.alt = ''; img.loading = 'lazy'; img.draggable = false;
+      sleeve.append(img);
+    } else {
+      sleeve.style.background = r.bg;
+      const txt = document.createElement('span');
+      txt.className = 'sleeve-text';
+      txt.style.color = r.fg;
+      txt.textContent = r.t;
+      sleeve.append(txt);
+    }
+
+    const flap = document.createElement('div');
+    flap.className = 'flap';
+    if (r.art) flap.style.backgroundImage = `url("${r.art}")`;
+    else flap.style.background = r.bg;
+
+    btn.append(vinyl, sleeve, flap);
+    btn.addEventListener('click', () => pick(i));
+    return { btn, vinyl, flap };
+  });
+  rack.append(...els.map((e) => e.btn));
+  render();
+}
+
+function paintLabel(el, r) {
+  if (!r) { el.style.backgroundImage = ''; el.style.backgroundColor = '#2A241D'; return; }
+  if (r.art) { el.style.backgroundImage = `url("${r.small && r.small !== r.art ? r.art : r.art}")`; el.style.backgroundColor = ''; }
+  else { el.style.backgroundImage = ''; el.style.backgroundColor = r.bg; }
+}
+
+// ---------- Draw state ----------
+function render() {
+  const { active, playing, pulling, slide, flyIdx, stage } = S;
+  els.forEach(({ btn, vinyl, flap }, i) => {
+    const d = i - active;
+    let tf, op = 1, z, br = 1;
+    if (d < 0) { tf = `translateY(${170 - d * 4}px) translateZ(${40 - d * 6}px) rotateX(-72deg)`; z = 200 + d; op = d < -4 ? 0 : 0.9; br = 0.55; }
+    else if (d === 0) { tf = pulling === i ? 'translateY(-70px) translateZ(30px) rotateX(0deg)' : 'translateY(-26px) translateZ(0px) rotateX(-4deg)'; z = 200; }
+    else { tf = `translateY(${-d * 12}px) translateZ(${-d * 34}px) rotateX(-6deg)`; z = 199 - d; br = Math.max(0.35, 1 - d * 0.1); op = d > 8 ? 0 : 1; }
+    btn.style.transform = tf;
+    btn.style.zIndex = z;
+    btn.style.opacity = op;
+    btn.style.visibility = op === 0 ? 'hidden' : 'visible';
+    btn.style.filter = `brightness(${br})` + (d === 0 ? ' drop-shadow(0 18px 24px rgba(0,0,0,.55))' : '');
+    btn.tabIndex = d === 0 ? 0 : -1;
+    btn.setAttribute('aria-label', records[i].t + ' by ' + records[i].a + (d === 0 ? ', press to play' : ''));
+    const out = slide && pulling === i;
+    vinyl.style.transitionDelay = out ? '.25s' : '0s';
+    vinyl.style.transform = `translateX(${out ? 175 : 0}px)`;
+    vinyl.style.opacity = flyIdx === i ? 0 : 1;
+    flap.classList.toggle('open', pulling === i && (slide || flyIdx === i || stage === 'return' || stage === 'sleeve'));
+  });
+
+  const a = records[active];
+  $('pos').textContent = records.length ? `Record ${active + 1} of ${records.length}` : '';
+  $('title').textContent = a ? a.t : 'Empty crate';
+  $('artist').textContent = a ? [a.a, a.y].filter(Boolean).join(' · ') : '';
+
+  const p = records[playing];
+  $('deck').classList.toggle('lifted', S.liftOld);
+  $('disc').classList.toggle('on', S.on);
+  paintLabel($('deck-label'), p);
+  $('arm').style.transform = `rotate(${!S.armOver ? 4 : stage === 'cue' ? 21 : 24}deg)`;
+  $('np-title').textContent = p ? p.t : 'Nothing on the platter';
+  $('np-artist').textContent = p ? p.a : 'Pull a record from the crate';
+  $('toggle').textContent = S.on && S.music ? 'Pause' : 'Play';
+  $('bar').style.width = S.duration ? Math.min(100, (S.elapsed / S.duration) * 100) + '%' : '0%';
+  $('time').textContent = fmt(S.elapsed) + ' / ' + fmt(S.duration);
+
+  const themed = p || a;
+  if (themed && keyOf(themed) !== themeKey) {
+    themeKey = keyOf(themed);
+    const k = themeKey;
+    themeFor(themed).then((hsl) => { if (k === themeKey) applyTheme(hsl); });
+  }
+}
+
+// ---------- Flying record ----------
+function fly(fromEl, toEl, rec, rot) {
+  const f = $('flyer');
+  if (!fromEl || !toEl) return;
+  const a = fromEl.getBoundingClientRect(), b = toEl.getBoundingClientRect();
+  paintLabel($('flyer-label'), rec);
+  const e = 'cubic-bezier(.45,.05,.25,1)';
+  Object.assign(f.style, { transition: 'none', left: a.left + 'px', top: a.top + 'px', width: a.width + 'px', height: a.height + 'px', transform: 'rotate(0deg)' });
+  f.hidden = false;
+  void f.offsetWidth;
+  Object.assign(f.style, {
+    transition: ['left', 'top', 'width', 'height', 'transform'].map((x) => `${x} .95s ${e}`).join(','),
+    left: b.left + 'px', top: b.top + 'px', width: b.width + 'px', height: b.height + 'px', transform: `rotate(${rot}deg)`,
+  });
+}
+const hideFlyer = () => { $('flyer').hidden = true; };
+
+// ---------- Moving through the crate ----------
+function go(i, force) {
+  if (locked && !force) return;
+  set({ active: Math.max(0, Math.min(records.length - 1, i)) });
+}
+function pick(i) {
+  if (Date.now() - lastMove < 300) return;
+  if (i === S.active) play(i); else go(i);
+}
+
+// ---------- Playing ----------
+const T = (ms, f) => timers.push(setTimeout(f, ms));
+function clearTimers() { timers.forEach(clearTimeout); timers = []; }
+
+function play(i) {
+  if (!records[i]) return;
+  clearTimers();
+  locked = false;
+  initAudio();
+  try { player?.activateElement(); } catch (e) { /* older SDK */ }
+  const old = S.playing;
+  if (old < 0 || old === i || S.stage !== 'music') { playIn(i); return; }
+
+  // Put the current record back in its own sleeve first.
+  locked = true;
+  stopCrackle();
+  if (mode === 'spotify') player?.pause().catch(() => {});
+  set({ stage: 'lift', armOver: false, on: false, music: false });
+  T(800, () => { go(old, true); set({ stage: 'return', pulling: old, slide: true, flyIdx: old }); });
+  T(1550, () => { fly($('deck'), els[old]?.vinyl, records[old], -220); set({ liftOld: true }); });
+  T(2600, () => { hideFlyer(); set({ flyIdx: -1, playing: -1, elapsed: 0, duration: 0, stage: 'sleeve' }); });
+  T(2700, () => set({ slide: false }));
+  T(3450, () => set({ pulling: -1 }));
+  T(4000, () => { go(i, true); set({ stage: 'find' }); });
+  T(4700, () => { locked = false; playIn(i); });
+}
+
+function playIn(i) {
+  clearTimers();
+  stopCrackle();
+  hideFlyer();
+  if (mode === 'spotify' && S.music) player?.pause().catch(() => {});
+  set({ stage: 'pull', pulling: i, slide: false, liftOld: true, armOver: false, music: false, on: false, flyIdx: -1 });
+  T(600, () => set({ stage: 'slide', slide: true }));
+  T(1350, () => { fly(els[i]?.vinyl, $('deck'), records[i], 220); set({ stage: 'fly', playing: i, flyIdx: i, elapsed: 0, duration: mode === 'demo' ? demoDur(i) : 0 }); });
+  T(2350, () => set({ stage: 'land', liftOld: false, pulling: -1, slide: false }));
+  T(2600, () => { hideFlyer(); set({ flyIdx: -1, on: true }); });
+  T(2900, () => set({ stage: 'cue', armOver: true }));
+  T(3900, () => { thump(); crackle(0.45); set({ stage: 'needle' }); });
+  T(5700, () => {
+    crackle(mode === 'spotify' ? 0.03 : 0.07);
+    set({ stage: 'music', music: true });
+    lastPos = 0;
+    if (mode === 'spotify') {
+      sp.playUri(deviceId, records[i].uri).catch((e) => notice(e.status === 403 ? 'Spotify would not play this. Playback in the page needs Spotify Premium.' : 'Spotify could not start the song. Try again.'));
+    }
+  });
+}
+
+function endOfSide() {
+  stopCrackle();
+  set({ on: false, armOver: false, elapsed: 0 });
+}
+
+function toggle() {
+  if (S.playing < 0) { play(S.active); return; }
+  if (!S.music) return;
+  initAudio();
+  const on = !S.on;
+  set({ on, armOver: on });
+  if (on) { crackle(mode === 'spotify' ? 0.03 : 0.07); if (mode === 'spotify') player?.resume().catch(() => {}); }
+  else { stopCrackle(); if (mode === 'spotify') player?.pause().catch(() => {}); }
+}
+
+// Progress: counts in demo mode, reads the Spotify player otherwise.
+setInterval(async () => {
+  if (!S.on || !S.music) return;
+  if (mode === 'demo') {
+    if (S.elapsed + 1 >= S.duration) endOfSide();
+    else set({ elapsed: S.elapsed + 1 });
+    return;
+  }
+  const st = await player?.getCurrentState().catch(() => null);
+  if (!st) return;
+  const pos = st.position / 1000;
+  if (st.paused && st.position === 0 && lastPos > 1) { endOfSide(); return; }
+  lastPos = pos;
+  set({ elapsed: pos, duration: st.duration / 1000 });
+}, 500);
+
+// ---------- Input ----------
+function wireInput() {
+  const stage = $('stage');
+  stage.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const t = Date.now();
+    if (t - lastWheel < 160) return;
+    lastWheel = t; lastMove = t;
+    go(S.active + ((e.deltaY || e.deltaX) > 0 ? 1 : -1));
+  }, { passive: false });
+  stage.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, a: S.active, moved: false, id: e.pointerId }; });
+  stage.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    const d = Math.abs(dx) > Math.abs(dy) ? -dx : dy;
+    if (Math.abs(d) > 8 && !drag.moved) { drag.moved = true; try { stage.setPointerCapture(drag.id); } catch (err) { /* ignore */ } }
+    if (drag.moved) { lastMove = Date.now(); go(drag.a + Math.round(d / 45)); }
+  });
+  const end = () => { drag = null; };
+  stage.addEventListener('pointerup', end);
+  stage.addEventListener('pointercancel', end);
+
+  $('prev').addEventListener('click', () => go(S.active - 1));
+  $('next').addEventListener('click', () => go(S.active + 1));
+  $('put').addEventListener('click', () => play(S.active));
+  $('toggle').addEventListener('click', toggle);
+  $('connect').addEventListener('click', () => sp.login());
+}
+
+// ---------- Keeping the crate in step with the playlist ----------
+async function checkPlaylist() {
+  if (mode !== 'spotify' || !playlist) return;
+  if (!['idle', 'music'].includes(S.stage)) return; // never reshuffle mid-animation
+  try {
+    const snap = await sp.playlistSnapshot(playlist.id);
+    if (snap === snapshot) return;
+    const fresh = await sp.playlistTracks(playlist.id);
+    if (!['idle', 'music'].includes(S.stage)) return;
+    snapshot = snap;
+    const freshIds = new Set(fresh.map((r) => r.id));
+    const known = new Set(records.map((r) => r.id));
+    const playingRec = records[S.playing];
+    const activeRec = records[S.active];
+    const next = records.filter((r) => freshIds.has(r.id) || r === playingRec);
+    for (const r of fresh) {
+      if (known.has(r.id)) continue;
+      const after = Math.max(next.indexOf(activeRec), -1) + 1;
+      next.splice(after + Math.floor(Math.random() * (next.length - after + 1)), 0, r);
+    }
+    records = next;
+    S.playing = playingRec ? records.indexOf(playingRec) : -1;
+    S.active = Math.max(0, activeRec && records.includes(activeRec) ? records.indexOf(activeRec) : Math.min(S.active, records.length - 1));
+    build();
+    setSub();
+  } catch (e) { /* try again next time */ }
+}
+
+function setSub() {
+  $('sub').textContent = mode === 'spotify'
+    ? `Synced from your playlist “${playlist.name}” · ${records.length} records`
+    : `Demo crate · connect Spotify to load your “${PLAYLIST}” playlist`;
+}
+
+async function loadSpotify() {
+  const user = await sp.me();
+  $('who').textContent = user.display_name || 'Spotify';
+  $('who').hidden = false;
+  playlist = await sp.findPlaylist(PLAYLIST);
+  if (!playlist) { notice(`No playlist called “${PLAYLIST}” in your Spotify. Make one, add some songs, then reload.`); return false; }
+  const tracks = await sp.playlistTracks(playlist.id);
+  if (!tracks.length) { notice(`Your “${PLAYLIST}” playlist is empty. Add some songs, then reload.`); return false; }
+  snapshot = playlist.snapshot_id;
+  mode = 'spotify';
+  records = order(tracks);
+  build();
+  setSub();
+  sp.loadPlayer({
+    onReady: (p, id) => { player = p; deviceId = id; },
+    onState: () => {},
+    onError: (kind, msg) => {
+      if (kind === 'account_error') notice('Playing inside the page needs Spotify Premium.');
+      else if (kind === 'auth' || kind === 'authentication_error') { notice('Your Spotify sign-in expired. Connect again.'); $('connect').hidden = false; }
+      else notice('Spotify player: ' + msg);
+    },
+  });
+  setInterval(checkPlaylist, 60_000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkPlaylist(); });
+  return true;
+}
+
+async function init() {
+  wireInput();
+  try { await sp.handleRedirect(); } catch (e) { notice(e.message); }
+  if (!sp.configured) notice('Add your Spotify Client ID to the .env file to load your own records.');
+  else if (!sp.isLoggedIn()) $('connect').hidden = false;
+  if (sp.configured && sp.isLoggedIn()) {
+    try { if (await loadSpotify()) return; }
+    catch (e) { notice('Could not load your Spotify crate: ' + e.message); if (!sp.isLoggedIn()) $('connect').hidden = false; }
+  }
+  mode = 'demo';
+  records = order(DEMO);
+  build();
+  setSub();
+}
+
+init();
